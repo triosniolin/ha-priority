@@ -579,6 +579,14 @@ sensor and the overrides card exist to make a forgotten hold visible, but they o
   something. At the emergency levels that is worth one command; at 3 and 4 it is not, and silently
   re-commanding devices on every boot would be too surprising to do on your behalf. Entities still
   unavailable at that point are skipped and picked up when they return.
+- Home Assistant group helpers (light, switch, fan, cover, valve, media_player) reach their members
+  through the group's own forwarding, and each member records that call at the group's level and
+  lease. The group only forwards when a command actually takes control of it, so a write that loses
+  on the group is stored on the group and never reaches the members. A member's array shows what the
+  group sent it, not everything written to the group; the two line up again whenever the group falls
+  back to a level, because that is sent too. `relinquish` and `relinquish_all` on a group release the
+  members as well. ZHA and Zigbee2MQTT native groups go out as one radio command that Home Assistant
+  never sees per member, so their members record the change at Default.
 - `entity_id: all` is arbitrated. A goodnight scene or an "all off" sweep will not defeat your
   overrides: held entities are skipped, everything else is switched normally. This was not true
   before 2026-08-11, when `all` bypassed arbitration entirely.
