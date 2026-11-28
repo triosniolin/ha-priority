@@ -19,6 +19,7 @@ from .const import (
     MIN_PRIORITY,
     NUM_SLOTS,
     PERSISTED_PRIORITIES,
+    PRI_DEFAULT,
 )
 
 
@@ -177,14 +178,19 @@ class PriorityArray:
         }
 
     def to_storage(self) -> dict[str, Any]:
-        """Every override level; Default tracks a device that may have moved while HA was down."""
-        return {
-            "slots": {
-                str(priority): slot.as_dict()
-                for priority in PERSISTED_PRIORITIES
-                if (slot := self.get(priority)) is not None
-            }
+        """Every override level, and Default only under one.
+
+        Alone, Default is re-derived from the device's come-online report; under a hold the
+        device comes up showing the hold, so Default has to be remembered.
+        """
+        slots = {
+            str(priority): slot.as_dict()
+            for priority in PERSISTED_PRIORITIES
+            if (slot := self.get(priority)) is not None
         }
+        if slots and (default := self.get(PRI_DEFAULT)) is not None:
+            slots[str(PRI_DEFAULT)] = default.as_dict()
+        return {"slots": slots}
 
     @classmethod
     def from_storage(cls, entity_id: str, raw: dict[str, Any]) -> Self:
@@ -195,7 +201,7 @@ class PriorityArray:
                 priority = int(key)
             except (TypeError, ValueError):
                 continue
-            if priority not in PERSISTED_PRIORITIES:
+            if priority not in PERSISTED_PRIORITIES and priority != PRI_DEFAULT:
                 continue
             if (slot := Slot.from_dict(value)) is not None:
                 array.write(priority, slot)

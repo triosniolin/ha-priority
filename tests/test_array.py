@@ -76,12 +76,10 @@ def test_invalid_priority_rejected() -> None:
 
 
 def test_storage_round_trip_persists_every_override_level() -> None:
-    """Every level above Default restores; Default is re-derived rather than restored."""
     array = PriorityArray("light.test")
     array.write(PRI_MANUAL, _slot("turn_on", brightness=120))
     array.write(PRI_AUTO, _slot("turn_off"))
     array.write(PRI_SCHEDULED, _slot("turn_on", brightness=40))
-    array.write(PRI_DEFAULT, _slot("turn_on"))
 
     stored = array.to_storage()
     assert set(stored["slots"]) == {str(PRI_MANUAL), str(PRI_AUTO), str(PRI_SCHEDULED)}
@@ -90,7 +88,25 @@ def test_storage_round_trip_persists_every_override_level() -> None:
     assert restored.get(PRI_MANUAL).data == {"brightness": 120}
     assert restored.get(PRI_AUTO).service == "turn_off"
     assert restored.get(PRI_SCHEDULED).data == {"brightness": 40}
-    assert restored.get(PRI_DEFAULT) is None
+
+
+def test_storage_keeps_default_under_a_held_override() -> None:
+    """The device will come up showing the hold, so Default cannot be re-derived."""
+    array = PriorityArray("light.test")
+    array.write(PRI_AUTO, _slot("turn_on"))
+    array.write(PRI_DEFAULT, _slot("turn_off", transition=2))
+
+    restored = PriorityArray.from_storage("light.test", array.to_storage())
+    assert restored.get(PRI_DEFAULT).service == "turn_off"
+    assert restored.get(PRI_DEFAULT).data == {"transition": 2}
+
+
+def test_storage_drops_default_with_nothing_held_over_it() -> None:
+    """Alone, Default is re-derived from the device's come-online report instead."""
+    array = PriorityArray("light.test")
+    array.write(PRI_DEFAULT, _slot("turn_on"))
+
+    assert array.to_storage() == {"slots": {}}
 
 
 def test_from_storage_drops_malformed_slots() -> None:

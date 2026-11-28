@@ -53,6 +53,20 @@ def async_start_observer(hass: HomeAssistant, manager: PriorityManager):
         _LOGGER.debug("Priority recorded %s on %s at Default", state, entity_id)
 
     @callback
+    def _explained_by_hold(entity_id: str, domain: str, state: str) -> bool:
+        """A device coming up under a hold shows the hold, which says nothing about Default."""
+        array = manager.async_peek_array(entity_id)
+        winner = array.effective() if array is not None else None
+        if winner is None or winner[0] >= PRI_DEFAULT:
+            return False
+        command = command_for_state(domain, state)
+        if command is None:
+            return False
+        service, slot_data = command
+        held = winner[1]
+        return held.service == service and slot_data.items() <= held.data.items()
+
+    @callback
     def _handle(event: Event[EventStateChangedData]) -> None:
         if not manager.track_out_of_band:
             return
@@ -78,7 +92,9 @@ def async_start_observer(hass: HomeAssistant, manager: PriorityManager):
                 array = manager.async_peek_array(entity_id)
                 # Mesh radios come up via unavailable, so this is their come-online report.
                 # Only into an empty slot: a flap must not replace a richer commanded payload.
-                if array is None or array.get(PRI_DEFAULT) is None:
+                if (
+                    array is None or array.get(PRI_DEFAULT) is None
+                ) and not _explained_by_hold(entity_id, domain, new_state.state):
                     _record(entity_id, domain, new_state.state)
                     array = manager.async_peek_array(entity_id)
                 held = array.effective_priority() if array is not None else None
@@ -97,6 +113,9 @@ def async_start_observer(hass: HomeAssistant, manager: PriorityManager):
             return
 
         if manager.async_is_our_context(new_state.context):
+            return
+
+        if old_state is None and _explained_by_hold(entity_id, domain, new_state.state):
             return
 
         _record(entity_id, domain, new_state.state)

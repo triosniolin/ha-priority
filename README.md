@@ -208,6 +208,51 @@ Home Assistant is running. The house should not argue with someone standing at a
 
 Wall switches, vendor apps and Zigbee group commands are all handled this way.
 
+## Holding over a thermostat
+
+A hold over a controller that decides what to send by reading the device needs one extra step before
+you release it. `generic_thermostat` is the common one, but `generic_hygrostat` and plenty of
+blueprints work the same way.
+
+Say a lockout holds `switch.heater` off at level 4 while the thermostat above it is set to heat. The
+thermostat sends `turn_on`, which lands at Default under the hold and does nothing, which is the
+point. Later the thermostat is turned off. It only sends `turn_off` if the switch reads on, and the
+switch reads off because of the hold, so it sends nothing. Default still holds `turn_on`, and when
+the lockout releases, the array replays it; the heater comes on with nothing left that wants it on.
+
+That's the array doing its job, same as a BACnet relinquish. Dropping the stale command instead would
+break the normal case, where a thermostat that is still calling for heat should get its `turn_on`
+back when the hold ends. The real problem is that the thermostat reads its own output back from the
+device rather than from what it sent.
+
+Checking after the release doesn't work either. `priority.relinquish` returns once the command is
+sent, not once the device confirms it, so a guard that looks for the switch coming on is racing the
+radio; on Z-Wave it ran about 200 ms after the release and still read off.
+
+So fix Default before releasing. If the thermostat is off, write `turn_off` at Default first; the
+hold still wins, so nothing is sent to the device, and the release then replays the `turn_off`
+instead:
+
+```yaml
+- if:
+    - condition: state
+      entity_id: climate.heater
+      state: "off"
+  then:
+    - action: switch.turn_off
+      target:
+        entity_id: switch.heater
+- action: priority.relinquish
+  target:
+    entity_id: switch.heater
+  data:
+    priority: 4
+```
+
+To see what a release will fall back to, the `Active overrides` sensor publishes the Default command
+under each held entity as `default` in its `overrides` attribute, and it's null when Default is
+empty.
+
 ## Merging with the levels below
 
 By default the winning level takes the whole device. An override that only turns a light on still
@@ -453,7 +498,8 @@ looks like.
 
 Taking, releasing and expiring an override are all written to the entity's logbook, so the history
 shows what held it and when. There is also an `Active overrides` sensor whose state is the number of
-levels currently held, with the details in its attributes.
+levels currently held, with the details in its attributes, including the Default command each held
+entity will fall back to on release.
 
 ## Supported domains
 

@@ -14,7 +14,7 @@ from .merge import MERGE_SERVICES
 
 if TYPE_CHECKING:
     from . import PriorityConfigEntry
-    from .array import PriorityArray
+    from .array import PriorityArray, Slot
 
 
 async def async_setup_entry(
@@ -104,6 +104,12 @@ class PriorityOverrideSensor(SensorEntity):
                 ),
                 # Without the queued levels a hold underneath reads as having vanished.
                 "levels": self._levels(array, names),
+                # Outside levels so the card offers no Release; a guard tests it before releasing.
+                "default": (
+                    None
+                    if (default_slot := array.get(PRI_DEFAULT)) is None
+                    else _slot_attributes(default_slot, names[PRI_DEFAULT])
+                ),
             }
         return result
 
@@ -114,15 +120,17 @@ class PriorityOverrideSensor(SensorEntity):
             # A lapsed slot whose timer has not fired is not holding anything, as in effective().
             if slot is None or slot.is_expired():
                 continue
-            levels[str(priority)] = {
-                "priority_name": names[priority],
-                "service": f"{slot.domain}.{slot.service}",
-                "written_at": slot.written_at.isoformat(),
-                "written_by": slot.written_by,
-                "expires_at": (
-                    None
-                    if slot.expires_at is None
-                    else slot.expires_at.isoformat()
-                ),
-            }
+            levels[str(priority)] = _slot_attributes(slot, names[priority])
         return levels
+
+
+def _slot_attributes(slot: Slot, name: str) -> dict[str, Any]:
+    return {
+        "priority_name": name,
+        "service": f"{slot.domain}.{slot.service}",
+        "written_at": slot.written_at.isoformat(),
+        "written_by": slot.written_by,
+        "expires_at": (
+            None if slot.expires_at is None else slot.expires_at.isoformat()
+        ),
+    }

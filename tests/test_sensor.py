@@ -92,3 +92,63 @@ async def test_a_lapsed_slot_is_not_published(
     await demo_hass.async_block_till_done()
 
     assert list(_overrides(demo_hass)[LIGHT]["levels"]) == [str(PRI_MANUAL)]
+
+
+async def test_default_under_a_hold_is_published_separately(
+    priority_entry, demo_hass
+) -> None:
+    """A release falls back to Default, so whatever sits there is about to run.
+
+    A controller that reads the device to decide what to send (generic_thermostat)
+    can leave a stale turn_on there while held off, and it replays on release. A
+    guard needs to see it before releasing rather than race the device afterwards.
+    """
+    manager = priority_entry.runtime_data
+    now = dt_util.utcnow()
+    manager.async_write_slot(
+        LIGHT, PRI_AUTO, Slot("light", "turn_off", {}, now, "automation.lockout")
+    )
+    manager.async_write_slot(
+        LIGHT, PRI_DEFAULT, Slot("light", "turn_on", {}, now, "automation.boost")
+    )
+    manager.async_notify(LIGHT)
+    await demo_hass.async_block_till_done()
+
+    entry = _overrides(demo_hass)[LIGHT]
+    assert list(entry["levels"]) == [str(PRI_AUTO)]
+    assert entry["default"]["service"] == "light.turn_on"
+    assert entry["default"]["written_by"] == "automation.boost"
+    assert entry["default"]["expires_at"] is None
+
+
+async def test_an_empty_default_is_published_as_null(
+    priority_entry, demo_hass
+) -> None:
+    """Nothing at Default means a release leaves the device where it is."""
+    manager = priority_entry.runtime_data
+    manager.async_write_slot(
+        LIGHT,
+        PRI_AUTO,
+        Slot("light", "turn_off", {}, dt_util.utcnow(), "automation.lockout"),
+    )
+    manager.async_notify(LIGHT)
+    await demo_hass.async_block_till_done()
+
+    assert _overrides(demo_hass)[LIGHT]["default"] is None
+
+
+async def test_a_masked_default_write_updates_the_sensor(
+    priority_entry, demo_hass
+) -> None:
+    """The write that goes stale arrives while held, so it must reach the sensor then."""
+    await demo_hass.services.async_call(
+        "light", "turn_off", {"entity_id": LIGHT, "priority": PRI_AUTO}, blocking=True
+    )
+    await demo_hass.services.async_call(
+        "light", "turn_on", {"entity_id": LIGHT}, blocking=True
+    )
+    await demo_hass.async_block_till_done()
+
+    entry = _overrides(demo_hass)[LIGHT]
+    assert entry["priority"] == PRI_AUTO
+    assert entry["default"]["service"] == "light.turn_on"

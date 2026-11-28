@@ -4,22 +4,23 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
 
-from homeassistant.const import STATE_UNAVAILABLE
-
 from custom_components.priority.array import Slot
 from custom_components.priority.const import (
     DOMAIN,
     PRI_AUTO,
-    PRI_MANUAL,
     PRI_DEFAULT,
+    PRI_MANUAL,
+    PRI_OCCUPANCY,
 )
-from homeassistant.util import dt as dt_util
 
 from . import mocks
 
@@ -437,3 +438,85 @@ async def test_live_lease_is_rearmed_after_restart(
     await demo_hass.async_block_till_done()
 
     assert manager.async_peek_array(LIGHT).get(PRI_MANUAL) is None
+
+
+async def _restart(hass, entry: MockConfigEntry) -> None:
+    await entry.runtime_data.async_save()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def _report_in_fresh(hass, entity_id: str, state: str) -> None:
+    """A device whose first state after boot has no previous state behind it."""
+    hass.states.async_remove(entity_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(entity_id, state)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("report_in", [_come_online, _report_in_fresh])
+async def test_release_after_a_restart_falls_back_to_the_default_held_under_it(
+    demo_hass, entry_options, report_in
+) -> None:
+    """The device comes up showing the hold's state, which says nothing about Default."""
+    entry = MockConfigEntry(domain=DOMAIN, options=entry_options, unique_id=DOMAIN)
+    entry.add_to_hass(demo_hass)
+    assert await demo_hass.config_entries.async_setup(entry.entry_id)
+    await demo_hass.async_block_till_done()
+
+    await demo_hass.services.async_call(
+        "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+    )
+    await demo_hass.services.async_call(
+        "switch",
+        "turn_on",
+        {"entity_id": SWITCH, "priority": PRI_OCCUPANCY},
+        blocking=True,
+    )
+    await demo_hass.async_block_till_done()
+    assert demo_hass.states.get(SWITCH).state == "on"
+
+    await _restart(demo_hass, entry)
+    await report_in(demo_hass, SWITCH, "on")
+
+    array = entry.runtime_data.async_peek_array(SWITCH)
+    assert array.get(PRI_DEFAULT).service == "turn_off"
+
+    await demo_hass.services.async_call(
+        DOMAIN,
+        "relinquish",
+        {"entity_id": SWITCH, "priority": PRI_OCCUPANCY},
+        blocking=True,
+    )
+    await demo_hass.async_block_till_done()
+    assert demo_hass.states.get(SWITCH).state == "off"
+
+
+async def test_a_come_online_state_that_contradicts_the_hold_is_recorded_at_default(
+    demo_hass, entry_options
+) -> None:
+    """Somebody at the switch while HA was down is still a Default-level decision."""
+    entry = MockConfigEntry(domain=DOMAIN, options=entry_options, unique_id=DOMAIN)
+    entry.add_to_hass(demo_hass)
+    assert await demo_hass.config_entries.async_setup(entry.entry_id)
+    await demo_hass.async_block_till_done()
+
+    await demo_hass.services.async_call(
+        "switch", "turn_on", {"entity_id": SWITCH}, blocking=True
+    )
+    await demo_hass.services.async_call(
+        "switch",
+        "turn_on",
+        {"entity_id": SWITCH, "priority": PRI_OCCUPANCY},
+        blocking=True,
+    )
+    await demo_hass.async_block_till_done()
+
+    await _restart(demo_hass, entry)
+    await _report_in_fresh(demo_hass, SWITCH, "off")
+
+    slot = entry.runtime_data.async_peek_array(SWITCH).get(PRI_DEFAULT)
+    assert slot.service == "turn_off"
+    assert slot.written_by == "out_of_band"

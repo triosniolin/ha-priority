@@ -44,7 +44,7 @@ PRIORITY_NAMES: Final[dict[int, str]] = {
     PRI_DEFAULT: "Default",
 }
 
-# Default is not stored: a saved copy would claim a state the device may have left while down.
+# Default is stored only under a hold (see PriorityArray.to_storage); alone it is re-derived.
 # Restored slots suppress lower levels but are not re-driven at startup.
 PERSISTED_PRIORITIES: Final = tuple(range(MIN_PRIORITY, PRI_DEFAULT))
 
