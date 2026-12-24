@@ -125,3 +125,26 @@ def test_as_dict_reports_the_winner() -> None:
     assert snapshot["effective_priority_name"] == "Peak shaving"
     assert snapshot["effective_command"]["service"] == "turn_off"
     assert snapshot["slots"][str(PRI_DEFAULT)] is None
+
+
+def test_restore_drops_a_command_from_another_domain_and_keeps_the_rest() -> None:
+    def stored(domain: str, service: str) -> dict:
+        return {
+            "domain": domain,
+            "service": service,
+            "data": {},
+            "written_at": "2026-01-01T00:00:00+00:00",
+        }
+
+    array = PriorityArray.from_storage(
+        "lock.front_door",
+        {
+            "slots": {
+                "4": stored("light", "turn_on"),
+                "6": stored("lock", "lock"),
+            }
+        },
+    )
+
+    assert array.get(4) is None
+    assert array.effective_priority() == 6

@@ -107,7 +107,7 @@ def _extend_schema(schema: Any) -> Any:
 
 @callback
 def _resolve_targets(hass: HomeAssistant, call: ServiceCall) -> list[str]:
-    """Entity ids; ``all`` is the whole domain and errors propagate, so no hold is bypassed."""
+    """Entity ids in the call's own domain; errors propagate, so no hold is bypassed."""
     entity_id = call.data.get(ATTR_ENTITY_ID)
 
     if entity_id == ENTITY_MATCH_NONE:
@@ -120,7 +120,12 @@ def _resolve_targets(hass: HomeAssistant, call: ServiceCall) -> list[str]:
     selected = target_helpers.async_extract_referenced_entity_ids(
         hass, selection, True
     )
-    return sorted(selected.referenced | selected.indirectly_referenced)
+    # Core skips other domains only at dispatch; a slot there would block that entity's own commands.
+    return sorted(
+        entity_id
+        for entity_id in selected.referenced | selected.indirectly_referenced
+        if entity_id.split(".", 1)[0] == call.domain
+    )
 
 
 def _build_wrapper(

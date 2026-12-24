@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.priority.const import (
@@ -330,3 +333,62 @@ async def test_homeassistant_turn_off_is_also_arbitrated(demo_hass) -> None:
     await demo_hass.async_block_till_done()
 
     assert demo_hass.states.get(LIGHT).state == "on"
+
+
+COVER = "cover.one"
+
+
+@pytest.fixture
+def mixed_target(demo_hass, request) -> dict:
+    """The same light and cover, addressed by area or by an explicit list."""
+    if request.param == "entity_id":
+        return {"entity_id": [LIGHT, COVER]}
+    area = ar.async_get(demo_hass).async_create("Living Room")
+    for entity_id in (LIGHT, COVER):
+        er.async_get(demo_hass).async_update_entity(entity_id, area_id=area.id)
+    return {"area_id": area.id}
+
+
+@pytest.mark.parametrize("mixed_target", ["area_id", "entity_id"], indirect=True)
+@pytest.mark.parametrize("fields", [{"priority": PRI_AUTO}, {}])
+async def test_a_call_writes_only_to_entities_of_its_own_domain(
+    demo_hass, mixed_target, fields
+) -> None:
+    entry = await _entry(demo_hass, {CONF_SCOPE: SCOPE_ALL})
+
+    await demo_hass.services.async_call(
+        "light", "turn_on", {**mixed_target, **fields}, blocking=True
+    )
+
+    assert demo_hass.states.get(LIGHT).state == "on"
+    level = fields.get("priority", PRI_DEFAULT)
+    assert entry.runtime_data.async_peek_array(LIGHT).get(level).service == "turn_on"
+    assert entry.runtime_data.async_peek_array(COVER) is None
+
+
+@pytest.mark.parametrize("mixed_target", ["area_id", "entity_id"], indirect=True)
+async def test_a_cover_still_obeys_after_its_area_lights_are_held(
+    demo_hass, mixed_target
+) -> None:
+    await _entry(demo_hass, {CONF_SCOPE: SCOPE_ALL})
+    assert demo_hass.states.get(COVER).state == "closed"
+
+    await demo_hass.services.async_call(
+        "light", "turn_on", {**mixed_target, "priority": PRI_AUTO}, blocking=True
+    )
+    await demo_hass.services.async_call(
+        "cover", "open_cover", {"entity_id": COVER}, blocking=True
+    )
+    await demo_hass.async_block_till_done()
+
+    assert demo_hass.states.get(COVER).state == "open"
+
+
+async def test_a_call_naming_only_another_domain_holds_nothing(demo_hass) -> None:
+    entry = await _entry(demo_hass, {CONF_SCOPE: SCOPE_ALL})
+
+    await demo_hass.services.async_call(
+        "light", "turn_on", {"entity_id": COVER, "priority": PRI_AUTO}, blocking=True
+    )
+
+    assert entry.runtime_data.async_peek_array(COVER) is None

@@ -194,8 +194,9 @@ class PriorityArray:
 
     @classmethod
     def from_storage(cls, entity_id: str, raw: dict[str, Any]) -> Self:
-        """Drops anything that no longer parses."""
+        """Drops anything that no longer parses, or that this entity's domain could not obey."""
         array = cls(entity_id=entity_id)
+        entity_domain = entity_id.split(".", 1)[0]
         for key, value in (raw.get("slots") or {}).items():
             try:
                 priority = int(key)
@@ -203,6 +204,7 @@ class PriorityArray:
                 continue
             if priority not in PERSISTED_PRIORITIES and priority != PRI_DEFAULT:
                 continue
-            if (slot := Slot.from_dict(value)) is not None:
+            slot = Slot.from_dict(value)
+            if slot is not None and slot.domain == entity_domain:
                 array.write(priority, slot)
         return array
