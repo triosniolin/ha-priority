@@ -1,17 +1,7 @@
-"""The pip requirements the description tests need, derived from installed core.
+"""The pip requirements the test rig needs, derived from installed core.
 
-Nothing here is used by this integration. `async_get_all_descriptions` imports
-every base component in order to read its services.yaml, so the test rig has to
-satisfy those components' own requirements or the description tests fail on a
-ModuleNotFoundError for something entirely unrelated to priority.
-
-That list was maintained by hand until Home Assistant 2026.9 added a
-`gazetteer_matcher` import to conversation and CI went red on a release that
-changed nothing here. Reading the manifests instead keeps it correct, and pins
-each package to what the installed core actually declares rather than to
-whatever is newest on PyPI.
-
-Usage, after core is installed:
+`async_get_all_descriptions` imports every base component, and pip ignores core's own pins, so
+both are read from the manifests rather than listed by hand. Run after core is installed:
 
     python tests/shim_requirements.py | xargs -r pip install
 """
@@ -23,9 +13,8 @@ import pathlib
 
 import homeassistant
 
-# `homeassistant.helpers.service._base_components`, copied rather than called:
-# calling it imports these modules, which is the very thing that fails when a
-# requirement is missing. test_core_contract.py asserts the two stay equal.
+# Copied from core's `_base_components`, which cannot be called until these are installed.
+# test_core_contract.py asserts the two stay equal.
 BASE_COMPONENTS = [
     "ai_task",
     "alarm_control_panel",
@@ -48,13 +37,16 @@ BASE_COMPONENTS = [
     "water_heater",
 ]
 
+# The pytest rig patches habluetooth internals, so an unpinned newer release breaks every test.
+RIG_COMPONENTS = ["bluetooth"]
+
 
 def shim_requirements() -> set[str]:
-    """Return the requirements of the base components and everything they pull."""
+    """Requirements of the base and rig components, and of everything they depend on."""
     components = pathlib.Path(homeassistant.__file__).parent / "components"
     seen: set[str] = set()
     requirements: set[str] = set()
-    pending = list(BASE_COMPONENTS)
+    pending = BASE_COMPONENTS + RIG_COMPONENTS
     while pending:
         component = pending.pop()
         if component in seen:

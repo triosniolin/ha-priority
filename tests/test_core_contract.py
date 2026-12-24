@@ -159,3 +159,22 @@ def test_base_components_match_the_shim_requirements_list() -> None:
     from .shim_requirements import BASE_COMPONENTS
 
     assert set(_base_components()) == set(BASE_COMPONENTS)
+
+
+def test_shim_requirements_hold_habluetooth_to_the_version_core_pins() -> None:
+    """The pytest rig patches habluetooth in every test, so a newer one errors them all."""
+    import json
+    import pathlib
+
+    import homeassistant
+
+    from .shim_requirements import shim_requirements
+
+    manifest = pathlib.Path(homeassistant.__file__).parent / "components/bluetooth/manifest.json"
+    pinned = [
+        requirement
+        for requirement in json.loads(manifest.read_text())["requirements"]
+        if requirement.startswith("habluetooth==")
+    ]
+    assert len(pinned) == 1
+    assert pinned[0] in shim_requirements()
