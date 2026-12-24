@@ -538,6 +538,10 @@ Cloud (Alexa and Google) act as a user called Home Assistant Cloud. Add a row fo
 their commands a level of their own: Node-RED at whatever your automations use, for example, or voice
 at 3 so it holds against automations.
 
+If you set up Google Assistant or Alexa yourself, without Home Assistant Cloud, commands arrive as the
+account you signed in with when you linked it. If that is your own account, a row for it catches your
+taps in the app too; link the assistant with a separate Home Assistant user to keep them apart.
+
 A `priority` in the command still wins over the row. A row at any level but 8 holds until something
 releases it, so a light turned off by voice at 3 stays off for ordinary automations until then.
 
@@ -549,6 +553,10 @@ underneath wants the light on, "off" is a real override and holds. The same rule
 everything" does not leave a hold on lights that were already meant to be off. The other side of it
 is that "off" will not keep a light off when nothing was asking for it to be on, so a motion
 automation can still turn it on. A command that names a `priority` or a `priority_ttl` always holds.
+
+Only a hold that user set is released, never one somebody else put at the same level. An automation
+that mirrors their command onto the same light, such as one that keeps a light in step with a switch,
+does not count as something underneath wanting it.
 
 To release by name instead, put `priority.relinquish` in a script and expose the script to the
 assistant. Google and Alexa both see it as a scene:

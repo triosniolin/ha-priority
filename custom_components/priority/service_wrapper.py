@@ -239,7 +239,7 @@ def _build_wrapper(
         for entity_id in managed:
             resolved = manager.async_resolve_service(domain, service, entity_id)
             if undoable and manager.async_undoes_hold(
-                entity_id, priority, resolved, command_data
+                entity_id, priority, resolved, command_data, call.context
             ):
                 undone.append((entity_id, resolved))
                 continue

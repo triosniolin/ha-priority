@@ -545,6 +545,7 @@ class PriorityManager:
             written_by=self.async_attribute(context),
             expires_at=expires_at,
             merge_down=merge_down,
+            context=context,
         )
 
     # ---- Expiry timers ----
@@ -803,13 +804,29 @@ class PriorityManager:
         return True
 
     @callback
+    def _held_by_another(self, slot: Slot | None, context: Context) -> bool:
+        if slot is None:
+            return False
+        if slot.context is not None:
+            return slot.context.user_id != context.user_id
+        return slot.written_by != self.async_attribute(context)
+
+    @callback
     def async_undoes_hold(
-        self, entity_id: str, priority: int, service: str, data: dict[str, Any]
+        self,
+        entity_id: str,
+        priority: int,
+        service: str,
+        data: dict[str, Any],
+        context: Context,
     ) -> bool:
         """Whether the levels below already want this, so a hold at ``priority`` adds nothing."""
         array = self.async_peek_array(entity_id)
-        if array is not None and array.already_wanted_below(priority, service, data):
-            return True
+        if array is not None:
+            if self._held_by_another(array.get(priority), context):
+                return False
+            if array.already_wanted_below(priority, service, data):
+                return True
         # Members commanded one at a time leave a group's own array out of date, so ask them too.
         members = [
             member
@@ -833,6 +850,7 @@ class PriorityManager:
         """Clear the slot, then still send a command, so the device moves even if it had drifted."""
         in_control = self.async_get_array(entity_id).wins(priority)
         before = self.async_command(entity_id)
+        self.async_get_array(entity_id).drop_echo(priority)
         self.async_clear_slot(entity_id, priority, context)
         if not in_control:
             await self.async_drive_if_changed(entity_id, before, context)

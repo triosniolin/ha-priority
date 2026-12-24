@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Self
 
+from homeassistant.core import Context
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -39,6 +40,10 @@ class Slot:
     expires_at: datetime | None = None
     # None defers to the option; stored only when set, so older versions read it as unset.
     merge_down: bool | None = None
+    # Neither is stored, so a hold restored after a restart just counts every Default as genuine.
+    context: Context | None = field(default=None, compare=False, repr=False)
+    # At Default only: (level of the hold that caused this write, the command it replaced).
+    echo: tuple[int, Slot] | None = field(default=None, compare=False, repr=False)
 
     def is_expired(self, now: datetime | None = None) -> bool:
         if self.expires_at is None:
@@ -109,13 +114,38 @@ class PriorityArray:
         return self.slots[_slot_index(priority)]
 
     def write(self, priority: int, slot: Slot) -> None:
+        if priority == PRI_DEFAULT:
+            slot.echo = self._echo_of(slot)
         self.slots[_slot_index(priority)] = slot
+
+    def _echo_of(self, slot: Slot) -> tuple[int, Slot] | None:
+        """An automation's context names the one that triggered it, which is how a mirror shows."""
+        previous = self.get(PRI_DEFAULT)
+        if previous is None or slot.context is None or slot.context.parent_id is None:
+            return None
+        for priority in range(MIN_PRIORITY, PRI_DEFAULT):
+            held = self.get(priority)
+            if held is None or held.context is None or held.context.id != slot.context.parent_id:
+                continue
+            if previous.echo is not None and previous.echo[0] == priority:
+                return previous.echo
+            return priority, previous
+        return None
+
+    def drop_echo(self, priority: int) -> None:
+        """Put back the Default that a mirror of the hold at ``priority`` replaced."""
+        default = self.get(PRI_DEFAULT)
+        if default is not None and default.echo is not None and default.echo[0] == priority:
+            self.slots[_slot_index(PRI_DEFAULT)] = default.echo[1]
 
     def clear(self, priority: int) -> bool:
         """Empty a slot. Returns True if it held anything."""
         index = _slot_index(priority)
         had_value = self.slots[index] is not None
         self.slots[index] = None
+        default = self.get(PRI_DEFAULT)
+        if default is not None and default.echo is not None and default.echo[0] == priority:
+            default.echo = None
         return had_value
 
     def effective(self, now: datetime | None = None) -> tuple[int, Slot] | None:
@@ -137,7 +167,7 @@ class PriorityArray:
         cleared: list[int] = []
         for index, slot in enumerate(self.slots):
             if slot is not None and slot.is_expired(now):
-                self.slots[index] = None
+                self.clear(index + MIN_PRIORITY)
                 cleared.append(index + MIN_PRIORITY)
         return cleared
 
@@ -153,8 +183,11 @@ class PriorityArray:
         """Whether releasing ``priority`` would fall to this command, or one that includes it."""
         if not (below := self.below(priority)):
             return False
+        slot = below[0]
+        if slot.echo is not None and slot.echo[0] == priority:
+            slot = slot.echo[1]
         wanted = {key: value for key, value in data.items() if key != "transition"}
-        return below[0].service == service and wanted.items() <= below[0].data.items()
+        return slot.service == service and wanted.items() <= slot.data.items()
 
     def effective_priority(self) -> int | None:
         winner = self.effective()
