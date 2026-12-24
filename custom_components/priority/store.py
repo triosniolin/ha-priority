@@ -47,8 +47,10 @@ from .const import (
     CONF_MANAGED_LABELS,
     CONF_MERGE_DOWN,
     CONF_MERGE_ENABLED,
+    CONF_RELEASE_WHEN_UNDONE,
     CONF_SCOPE,
     CONF_TRACK_OUT_OF_BAND,
+    CONF_USER_PRIORITIES,
     CONTEXT_MAP_MAX_ENTRIES,
     CONTEXT_TTL_SECONDS,
     DEFAULT_AUTOMATION_PRIORITY,
@@ -72,16 +74,18 @@ _LOGGER = logging.getLogger(__name__)
 
 SAVE_DELAY = 10
 
-# (context id, priority, expires_at, merge_down) being driven, inherited by a group's member call
+# (context id, priority, expires_at, merge_down, undoable) being driven, inherited by a group's member call
 # (issue #2). Not the context map: a script reuses one context for every step.
-_DRIVING: ContextVar[tuple[str, int, datetime | None, bool | None] | None] = ContextVar(
+_DRIVING: ContextVar[tuple[str, int, datetime | None, bool | None, bool] | None] = ContextVar(
     "priority_driving", default=None
 )
 
 
 @callback
-def async_inherited(context: Context) -> tuple[int, datetime | None, bool | None] | None:
-    """Priority, lease and merge flag for a call made from inside one of our dispatches."""
+def async_inherited(
+    context: Context,
+) -> tuple[int, datetime | None, bool | None, bool] | None:
+    """Priority, lease, merge flag and whether it may release instead of hold, for a call made from inside one of our dispatches."""
     driving = _DRIVING.get()
     if driving is None or driving[0] != context.id:
         return None
@@ -95,9 +99,10 @@ async def async_run_original(
     priority: int,
     expires_at: datetime | None,
     merge_down: bool | None = None,
+    undoable: bool = False,
 ) -> Any:
     """Run a pre-wrap handler so anything it calls on the same context inherits the command."""
-    token = _DRIVING.set((call.context.id, priority, expires_at, merge_down))
+    token = _DRIVING.set((call.context.id, priority, expires_at, merge_down, undoable))
     try:
         # Tasks copy the current contextvars when created, so the set must span this call.
         task = hass.async_run_hass_job(job, call)
@@ -378,10 +383,15 @@ class PriorityManager:
                 continue
             break
 
+    def _user_row(self, context: Context) -> dict[str, Any] | None:
+        return (self._options.get(CONF_USER_PRIORITIES) or {}).get(context.user_id)
+
     @callback
     def async_default_priority(self, context: Context) -> int:
-        """Priority for a call that named none; a ``user_id`` means a person (REST can misread)."""
+        """Priority for a call that named none; a ``user_id`` means a person unless listed."""
         if context.user_id:
+            if (row := self._user_row(context)) is not None:
+                return int(row[ATTR_PRIORITY])
             return int(
                 self._options.get(CONF_DEFAULT_USER_PRIORITY, DEFAULT_USER_PRIORITY)
             )
@@ -390,6 +400,10 @@ class PriorityManager:
                 CONF_DEFAULT_AUTOMATION_PRIORITY, DEFAULT_AUTOMATION_PRIORITY
             )
         )
+
+    @callback
+    def async_releases_when_undone(self, context: Context) -> bool:
+        return bool((self._user_row(context) or {}).get(CONF_RELEASE_WHEN_UNDONE))
 
     async def async_refresh_user_names(self) -> None:
         self._user_refresh_pending = False
@@ -627,6 +641,7 @@ class PriorityManager:
         context: Context | None = None,
         expires_at: datetime | None = None,
         merge_down: bool | None = None,
+        undoable: bool = False,
     ) -> None:
         """Drive entities through the pre-wrap handler, never re-entering our wrapper."""
         targets = list(entity_ids)
@@ -681,7 +696,7 @@ class PriorityManager:
         )
 
         await async_run_original(
-            self.hass, original.job, service_call, priority, expires_at, merge_down
+            self.hass, original.job, service_call, priority, expires_at, merge_down, undoable
         )
 
     @callback
@@ -741,6 +756,98 @@ class PriorityManager:
         """A level below the winner can still change a merged command."""
         after = self.async_command(entity_id)
         if after is not None and after != before:
+            await self.async_drive_effective(entity_id, context)
+
+    # ---- Release ----
+
+    @callback
+    def async_members(self, entity_id: str) -> list[str]:
+        state = self.hass.states.get(entity_id)
+        members = state.attributes.get(ATTR_ENTITY_ID) if state is not None else None
+        if not isinstance(members, (list, tuple)):
+            return []
+        return [member for member in members if isinstance(member, str)]
+
+    @callback
+    def async_with_members(self, entity_ids: Iterable[str]) -> list[str]:
+        """Expand groups to members, group first so each member is driven once on release."""
+        ordered: dict[str, None] = {}
+        pending = list(entity_ids)
+        while pending:
+            entity_id = pending.pop(0)
+            if entity_id not in ordered:
+                ordered[entity_id] = None
+                pending.extend(self.async_members(entity_id))
+        return list(ordered)
+
+    @callback
+    def async_clear_slot(self, entity_id: str, priority: int, context: Context) -> bool:
+        """Empty a slot without driving anything. Returns whether it held a command."""
+        array = self.async_peek_array(entity_id)
+        if array is None or not array.clear(priority):
+            return False
+        self.async_cancel_timer(entity_id, priority)
+        self.async_notify(entity_id)
+        if priority < MAX_PRIORITY:
+            fell_to = array.effective_priority()
+            self.async_logbook(
+                entity_id,
+                f"{self.priority_names[priority]} override released"
+                + (
+                    f", returned to {self.priority_names[fell_to]}"
+                    if fell_to is not None
+                    else ", no longer under priority control"
+                ),
+                context,
+            )
+        return True
+
+    @callback
+    def async_undoes_hold(
+        self, entity_id: str, priority: int, service: str, data: dict[str, Any]
+    ) -> bool:
+        """Whether the levels below already want this, so a hold at ``priority`` adds nothing."""
+        array = self.async_peek_array(entity_id)
+        if array is not None and array.already_wanted_below(priority, service, data):
+            return True
+        # Members commanded one at a time leave a group's own array out of date, so ask them too.
+        members = [
+            member
+            for member in self.async_with_members([entity_id])[1:]
+            if self.async_is_managed(member) and not self.async_members(member)
+        ]
+        return bool(members) and all(
+            (array := self.async_peek_array(member)) is not None
+            and array.already_wanted_below(priority, service, data)
+            for member in members
+        )
+
+    async def async_undo_hold(
+        self,
+        entity_id: str,
+        priority: int,
+        service: str,
+        data: dict[str, Any],
+        context: Context,
+    ) -> None:
+        """Clear the slot, then still send a command, so the device moves even if it had drifted."""
+        in_control = self.async_get_array(entity_id).wins(priority)
+        before = self.async_command(entity_id)
+        self.async_clear_slot(entity_id, priority, context)
+        if not in_control:
+            await self.async_drive_if_changed(entity_id, before, context)
+        elif self.async_members(entity_id):
+            # At the caller's level, not the one below: members may still have to hold or release.
+            await self.async_dispatch(
+                entity_id.split(".", 1)[0],
+                service,
+                [entity_id],
+                data,
+                priority,
+                context,
+                undoable=True,
+            )
+        else:
             await self.async_drive_effective(entity_id, context)
 
     # ---- Persistence ----

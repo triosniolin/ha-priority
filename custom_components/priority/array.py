@@ -149,6 +149,13 @@ class PriorityArray:
             if slot is not None and not slot.is_expired(now)
         ]
 
+    def already_wanted_below(self, priority: int, service: str, data: dict[str, Any]) -> bool:
+        """Whether releasing ``priority`` would fall to this command, or one that includes it."""
+        if not (below := self.below(priority)):
+            return False
+        wanted = {key: value for key, value in data.items() if key != "transition"}
+        return below[0].service == service and wanted.items() <= below[0].data.items()
+
     def effective_priority(self) -> int | None:
         winner = self.effective()
         return None if winner is None else winner[0]

@@ -142,7 +142,7 @@ def _build_wrapper(
 
         async def _passthrough(
             entity_ids: list[str] | None = None,
-            command: tuple[int, datetime | None, bool | None] | None = None,
+            command: tuple[int, datetime | None, bool | None, bool] | None = None,
         ) -> ServiceResponse:
             if entity_ids is None:
                 data = {
@@ -199,20 +199,26 @@ def _build_wrapper(
         ttl = _ttl_seconds(call.data.get(ATTR_PRIORITY_TTL))
         expires_at = dt_util.utcnow() + timedelta(seconds=ttl) if ttl else None
         merge_down = call.data.get(ATTR_PRIORITY_MERGE)
+        undoable = False
         if ATTR_PRIORITY in call.data:
             priority = call.data[ATTR_PRIORITY]
         elif (inherited := async_inherited(call.context)) is not None:
             # A group forwarding to its members, from inside our dispatch of the group.
-            priority, inherited_expiry, inherited_merge = inherited
+            priority, inherited_expiry, inherited_merge, undoable = inherited
             if expires_at is None:
                 expires_at = inherited_expiry
             if merge_down is None:
                 merge_down = inherited_merge
         else:
             priority = manager.async_default_priority(call.context)
+            undoable = (
+                ttl is None
+                and priority < MAX_PRIORITY
+                and manager.async_releases_when_undone(call.context)
+            )
 
         if not managed:
-            return await _passthrough(command=(priority, expires_at, merge_down))
+            return await _passthrough(command=(priority, expires_at, merge_down, undoable))
 
         if ttl is not None and priority == MAX_PRIORITY:
             raise ServiceValidationError(
@@ -221,12 +227,22 @@ def _build_wrapper(
                 "there is nothing for it to expire back to"
             )
 
+        command_data = {
+            key: value for key, value in raw.items() if key not in _TARGET_FIELDS
+        }
+
         # Grouped by resolved service: toggle can resolve differently per entity.
         winners: dict[str, list[str]] = defaultdict(list)
         merged: list[str] = []
         losers: list[tuple[str, Command | None]] = []
+        undone: list[tuple[str, str]] = []
         for entity_id in managed:
             resolved = manager.async_resolve_service(domain, service, entity_id)
+            if undoable and manager.async_undoes_hold(
+                entity_id, priority, resolved, command_data
+            ):
+                undone.append((entity_id, resolved))
+                continue
             array = manager.async_get_array(entity_id)
             takes_control = array.wins(priority)
             previous = array.effective_priority()
@@ -274,11 +290,10 @@ def _build_wrapper(
                 )
 
         if unmanaged:
-            await _passthrough(unmanaged, (priority, expires_at, merge_down))
+            await _passthrough(
+                unmanaged, (priority, expires_at, merge_down, undoable)
+            )
 
-        command_data = {
-            key: value for key, value in raw.items() if key not in _TARGET_FIELDS
-        }
         for resolved, entity_ids in winners.items():
             await manager.async_dispatch(
                 domain,
@@ -289,6 +304,11 @@ def _build_wrapper(
                 call.context,
                 expires_at,
                 merge_down,
+                undoable,
+            )
+        for entity_id, resolved in undone:
+            await manager.async_undo_hold(
+                entity_id, priority, resolved, command_data, call.context
             )
         for entity_id in merged:
             await manager.async_drive_effective(entity_id, call.context)

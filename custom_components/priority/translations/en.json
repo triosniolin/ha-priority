@@ -11,6 +11,7 @@
           "managed_areas": "Areas (only when applying to a selection)",
           "managed_labels": "Labels (only when applying to a selection)",
           "default_user_priority": "Default priority for people",
+          "user_priorities": "Default priority for particular users",
           "default_automation_priority": "Default priority for automations and scripts",
           "track_out_of_band": "Record wall-switch and app changes into the Default slot",
           "merge_enabled": "Enable merging with lower levels",
@@ -52,7 +53,8 @@
       "already_configured": "Priority arbitration is already set up."
     },
     "error": {
-      "duplicate_names": "Two levels have the same name. Give each level its own."
+      "duplicate_names": "Two levels have the same name. Give each level its own.",
+      "duplicate_users": "A user is listed twice. Give each user one level."
     }
   },
   "options": {
@@ -66,6 +68,7 @@
           "managed_areas": "Areas (only when applying to a selection)",
           "managed_labels": "Labels (only when applying to a selection)",
           "default_user_priority": "Default priority for people",
+          "user_priorities": "Default priority for particular users",
           "default_automation_priority": "Default priority for automations and scripts",
           "track_out_of_band": "Record wall-switch and app changes into the Default slot",
           "merge_enabled": "Enable merging with lower levels",
@@ -104,7 +107,26 @@
       }
     },
     "error": {
-      "duplicate_names": "Two levels have the same name. Give each level its own."
+      "duplicate_names": "Two levels have the same name. Give each level its own.",
+      "duplicate_users": "A user is listed twice. Give each user one level."
+    }
+  },
+  "selector": {
+    "user_priorities": {
+      "fields": {
+        "user": {
+          "name": "User",
+          "description": "Works for logins that are not a person at the app too, such as Node-RED, or voice assistants through Home Assistant Cloud."
+        },
+        "priority": {
+          "name": "Default priority",
+          "description": "Used when their command does not name a level. At any level but 8 the command holds until it is released."
+        },
+        "release_when_undone": {
+          "name": "Release when they undo it",
+          "description": "If they ask for what the levels below already want, such as turning a light back off, release their hold instead of setting another. Handy for voice assistants, which have no release button."
+        }
+      }
     }
   },
   "services": {

@@ -520,14 +520,52 @@ Set at install time and changeable afterwards from the integration's **Configure
 | Excluded entities | none | Never arbitrated, even under `all` |
 | Managed entities / areas / labels | none | Under `selected` scope, what to include |
 | Default priority for users | 8 | The level a command gets when a person does not name one |
+| Default priority for particular users | none | A level for one user in place of the default for users; see below |
 | Default priority for automations | 8 | The same, for automations |
 | Track out-of-band changes | on | Record physical switches and vendor apps at Default |
 | Enable merging with lower levels | off | Lets an override fill in what it leaves unset from the levels below; see above |
 | Merge by default | off | Whether an override merges when it does not say `priority_merge` itself |
 | Level names | shipped names | Rename any level; see above |
 
-Changing the two default-priority options away from 8 is the one setting that can surprise you, for
+Changing the default-priority options away from 8 is the one setting that can surprise you, for
 the reasons in the section above about why everything defaults to 8.
+
+### Giving one user their own default
+
+Anything that signs in to Home Assistant counts as a user, not only people. Node-RED, AppDaemon and
+REST scripts act as whichever user their token belongs to, and voice commands through Home Assistant
+Cloud (Alexa and Google) act as a user called Home Assistant Cloud. Add a row for that user to give
+their commands a level of their own: Node-RED at whatever your automations use, for example, or voice
+at 3 so it holds against automations.
+
+A `priority` in the command still wins over the row. A row at any level but 8 holds until something
+releases it, so a light turned off by voice at 3 stays off for ordinary automations until then.
+
+A voice assistant has no release button, so a row can also be set to **release when they undo it**.
+A command that asks for what the levels below already want then clears that user's hold instead of
+setting another. Say "turn on the kitchen" and it holds on; say "turn off the kitchen" later, and if
+off is what is underneath anyway, the hold is gone and automations are back in charge. If something
+underneath wants the light on, "off" is a real override and holds. The same rule means "turn off
+everything" does not leave a hold on lights that were already meant to be off. The other side of it
+is that "off" will not keep a light off when nothing was asking for it to be on, so a motion
+automation can still turn it on. A command that names a `priority` or a `priority_ttl` always holds.
+
+To release by name instead, put `priority.relinquish` in a script and expose the script to the
+assistant. Google and Alexa both see it as a scene:
+
+```yaml
+script:
+  release_kitchen_lights:
+    alias: Release kitchen lights
+    sequence:
+      - action: priority.relinquish
+        target:
+          entity_id: light.kitchen
+        data:
+          priority: 3
+```
+
+Automations, and any scripts they run, have no user and keep the default for automations.
 
 ## Installation
 
