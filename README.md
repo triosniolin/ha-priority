@@ -40,7 +40,8 @@ be released on its own, or all at once.
 The pickers are **modifiers, not buttons**. Choose a level and an optional expiry, then use the
 entity's ordinary controls (the toggle, the brightness slider, the cover position handle) and those
 commands carry the level you picked. Set a light to 47% at Manual Emergency for half an hour and
-that is exactly what gets written.
+that is exactly what gets written. The level picker starts on whatever level your own commands use,
+which is Default unless you changed it in the options; choose Default there to write level 8 anyway.
 
 <img src="docs/images/priority-picker.png" alt="The level picker open, showing every level" width="560">
 
@@ -405,9 +406,11 @@ target:
 response_variable: priority_state
 ```
 
-The response has a single top-level key, `arrays`, keyed by entity id:
+The response has the arrays under `arrays`, keyed by entity id, and `default_priority`, the level a
+command from whoever made this call gets when it names none:
 
 ```yaml
+default_priority: 8
 arrays:
   light.porch:
     entity_id: light.porch
@@ -503,8 +506,8 @@ entity will fall back to on release.
 
 ## Supported domains
 
-`light`, `switch`, `fan`, `cover`, `climate`, `water_heater`, `humidifier`, `lock`, `valve`,
-`media_player`, `input_boolean`, `input_number`.
+`light`, `switch`, `fan`, `cover`, `climate`, `water_heater`, `humidifier`, `siren`, `lock`,
+`valve`, `media_player`, `input_boolean`, `input_number`.
 
 Only services that actually command a device are wrapped (`light.turn_on`, `cover.set_cover_position`,
 `climate.set_temperature` and so on). Queries and configuration services, and every other domain,
@@ -679,6 +682,13 @@ sensor and the overrides card exist to make a forgotten hold visible, but they o
   back to a level, because that is sent too. `relinquish` and `relinquish_all` on a group release the
   members as well. ZHA and Zigbee2MQTT native groups go out as one radio command that Home Assistant
   never sees per member, so their members record the change at Default.
+- A switch shown as another type (Home Assistant's "Show as" setting) works like a group of one: a
+  command on the fan, light, cover, siren, lock or valve reaches the switch at the same level, and
+  releasing it releases the switch. Template entities pass the level on too, but nothing records
+  which entities a template controls, so releasing the template entity leaves them held; release
+  those entities themselves, or give the command a `priority_ttl`.
+- A siren held on is not set off again when it reconnects or after a restart, since it may have
+  finished sounding. The hold itself stays until it is released.
 - `entity_id: all` is arbitrated. A goodnight scene or an "all off" sweep will not defeat your
   overrides: held entities are skipped, everything else is switched normally. This was not true
   before 2026-08-11, when `all` bypassed arbitration entirely.

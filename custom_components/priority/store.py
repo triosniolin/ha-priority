@@ -110,6 +110,8 @@ async def async_run_original(
         _DRIVING.reset(token)
     return await task if task is not None else None
 
+SWITCH_AS_X = "switch_as_x"
+
 # Targeting and control fields, not commanded values; never stored in a slot.
 _NON_COMMAND_FIELDS = frozenset(
     {
@@ -751,6 +753,15 @@ class PriorityManager:
             command.merge_down,
         )
 
+    @callback
+    def async_may_resend(self, entity_id: str) -> bool:
+        """Whether to re-issue a hold nobody just asked for; a siren may have finished sounding."""
+        command = self.async_command(entity_id)
+        return command is not None and (command.domain, command.service) != (
+            "siren",
+            "turn_on",
+        )
+
     async def async_drive_if_changed(
         self, entity_id: str, before: Command | None, context: Context | None = None
     ) -> None:
@@ -765,9 +776,14 @@ class PriorityManager:
     def async_members(self, entity_id: str) -> list[str]:
         state = self.hass.states.get(entity_id)
         members = state.attributes.get(ATTR_ENTITY_ID) if state is not None else None
-        if not isinstance(members, (list, tuple)):
+        if isinstance(members, (list, tuple)):
+            return [member for member in members if isinstance(member, str)]
+        # A switch shown as another type names its switch only in its registry options.
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is None or entry.platform != SWITCH_AS_X:
             return []
-        return [member for member in members if isinstance(member, str)]
+        switch = entry.options.get(SWITCH_AS_X, {}).get(ATTR_ENTITY_ID)
+        return [switch] if switch else []
 
     @callback
     def async_with_members(self, entity_ids: Iterable[str]) -> list[str]:

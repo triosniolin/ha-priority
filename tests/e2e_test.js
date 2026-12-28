@@ -53,7 +53,7 @@ const HASS_STUB = `{
   },
 }`;
 
-async function makeRow(page, { wrapperStyle = "" } = {}) {
+async function makeRow(page, { wrapperStyle = "", ownLevel = 8 } = {}) {
   await page.setContent(`<!doctype html><html><body style="margin:0">
     <div id="host" style="${wrapperStyle}"></div>
   </body></html>`);
@@ -62,7 +62,7 @@ async function makeRow(page, { wrapperStyle = "" } = {}) {
     window.__calls = [];
     const row = document.createElement("priority-row");
     document.getElementById("host").appendChild(row);
-    row.hass = ${HASS_STUB};
+    row.hass = ${HASS_STUB.replace("response: {", `response: { default_priority: ${ownLevel},`)};
     row.stateObj = { entity_id: "switch.pump" };
     window.__row = row;
     await new Promise((r) => setTimeout(r, 50));
@@ -419,6 +419,20 @@ const pick = (id) => `#${id}`;
     (await page.textContent(pick("p-label"))).trim() === "Default",
     "and the picker reads Default again"
   );
+  ok(await page.isDisabled(pick("t")), "with the duration picker disabled");
+
+  console.log("\n-- a user whose own level is Manual --");
+  await makeRow(page, { ownLevel: 3 });
+  const lastSent = () => page.evaluate(`(() => {
+    window.__row.hass.callService("switch", "turn_on", { entity_id: "switch.pump" });
+    return window.__calls[window.__calls.length - 1].data;
+  })()`);
+  ok((await page.textContent(pick("p-label"))).trim() === "Manual", "the picker opens on it");
+  ok(!(await page.isDisabled(pick("t"))), "with the duration picker enabled");
+  ok((await lastSent()).priority === undefined, "and the next command is left alone");
+  await page.click(pick("p"));
+  await page.click('.opt[data-v="8"]');
+  ok((await lastSent()).priority === 8, "clicking Default sends it");
   ok(await page.isDisabled(pick("t")), "with the duration picker disabled");
 
   console.log("\n-- control card pickers --");

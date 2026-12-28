@@ -714,6 +714,80 @@ fresh.stateObj = { entity_id: "light.downstairs" };
 ok(SEL.size === 0, "opening a group's dialog arms nothing");
 SEL.clear();
 
+const ownLevelChecks = async () => {
+  console.log("\n-- a user whose own level is above Default --");
+  const open = async (entityId, level) => {
+    const row = new Row();
+    row.hass = {
+      ...hass,
+      connection: {
+        sendMessagePromise: async () => ({
+          response: { arrays: {}, ...(level ? { default_priority: level } : {}) },
+        }),
+      },
+    };
+    row.stateObj = { entity_id: entityId };
+    await row._fetch();
+    return row;
+  };
+  const send = (entityId) => {
+    calls.length = 0;
+    mkHass().callService("light", "turn_on", { entity_id: entityId });
+    return calls[0].data;
+  };
+  const choose = (row, priority, ttl = 0) => {
+    row._priority = priority;
+    row._ttl = ttl;
+    row._select(priority, ttl);
+    row._paintStatus();
+  };
+  const id = "light.living_room";
+  const label = (row) => row.shadowRoot.getElementById("p-label").textContent;
+  const hint = (row) => row.shadowRoot.getElementById("hint").textContent;
+  SEL.clear();
+
+  const own = await open(id, 3);
+  ok(label(own) === "Manual", "the picker starts on the level their commands use");
+  ok(hint(own).includes("at Manual"), "and the hint names it");
+  ok(own.shadowRoot.getElementById("t").disabled === false, "with a lease on offer");
+  ok(send(id).priority === undefined, "opening it arms nothing");
+
+  choose(own, 8);
+  ok(send(id).priority === 8, "choosing Default sends it");
+  ok(hint(own).includes("at Default"), "and the hint says so");
+  choose(own, 8, 1800);
+  ok(send(id).priority_ttl === undefined, "without a lease the integration would reject");
+
+  choose(own, 3);
+  ok(send(id).priority === undefined, "going back to their own level sends nothing extra");
+  choose(own, 3, 1800);
+  ok(
+    send(id).priority === 3 && send(id).priority_ttl === 1800,
+    "a lease on their own level carries both"
+  );
+
+  own._release();
+  ok(label(own) === "Manual" && !SEL.has(id), "Release all goes back to their own level, disarmed");
+
+  const picked = await open(id, 3);
+  choose(picked, 5);
+  await picked._fetch();
+  ok(picked._priority === 5 && SEL.get(id).priority === 5, "a refresh leaves a chosen level alone");
+  picked.disconnectedCallback();
+
+  const next = new Row();
+  next.hass = hass;
+  next.stateObj = { entity_id: "light.other" };
+  ok(label(next) === "Manual", "the next dialog opens on it without waiting for the read");
+
+  const older = await open(id);
+  ok(label(older) === "Manual", "a response that omits the level changes nothing");
+
+  const back = await open(id, 8);
+  ok(label(back) === "Default" && hint(back).includes("Normal behaviour"), "and it follows the option back to Default");
+  SEL.clear();
+};
+
 console.log("\n-- more-info injection --");
 const inject = window.__priorityInternals.injectPriorityRow;
 ok(typeof inject === "function", "injection helper exposed for testing");
@@ -994,7 +1068,11 @@ setTimeout(() => {
       ),
       "every element is registered again with a registry swapped in later"
     );
-    console.log(fails ? `\n${fails} FAILURES` : "\nall card checks passed");
-    process.exit(fails ? 1 : 0);
+    ownLevelChecks()
+      .catch((err) => ok(false, "own-level checks threw: " + err.stack))
+      .then(() => {
+        console.log(fails ? `\n${fails} FAILURES` : "\nall card checks passed");
+        process.exit(fails ? 1 : 0);
+      });
   }, 150);
 }, 10);

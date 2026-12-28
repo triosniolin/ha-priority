@@ -35,6 +35,13 @@ function _followRegistry(registry, tries) {
 // Names are the user's, published by the overrides sensor; this stands in until it is read.
 let LEVELS = _makeLevels(null);
 
+// The level this user's commands get when they name none, from priority.get; null until read.
+let OWN_LEVEL = null;
+
+function _ownLevel() {
+  return OWN_LEVEL === null ? LEVELS.max : OWN_LEVEL;
+}
+
 function _makeLevels(raw) {
   const list = raw
     ? Object.keys(raw)
@@ -803,6 +810,7 @@ const ARBITRATED_DOMAINS = new Set([
   "climate",
   "water_heater",
   "humidifier",
+  "siren",
   "lock",
   "valve",
   "media_player",
@@ -847,6 +855,7 @@ const ARBITRATED_SERVICES = {
   ],
   water_heater: ["turn_on", "turn_off", "set_temperature", "set_operation_mode"],
   humidifier: ["turn_on", "turn_off", "toggle", "set_humidity", "set_mode"],
+  siren: ["turn_on", "turn_off", "toggle"],
   lock: ["lock", "unlock", "open"],
   valve: [
     "open_valve",
@@ -862,7 +871,7 @@ const ARBITRATED_SERVICES = {
 
 /* ---- Command interception: pickers modify the entity's own controls via callService ---- */
 
-// entity_id -> { priority, ttl, merge }. Default is never stored, so an empty map is a pass-through.
+// entity_id -> { priority, ttl, merge }. Only explicit choices are stored; the rest pass through.
 const SELECTIONS = new Map();
 
 function _isArbitrated(domain, service) {
@@ -1218,8 +1227,8 @@ class PriorityRow extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    // Opening a dialog must never arm an override.
-    this._priority = LEVELS.max;
+    this._start = _ownLevel();
+    this._priority = this._start;
     this._ttl = 0;
     // null follows the option until tapped.
     this._merge = null;
@@ -1253,10 +1262,9 @@ class PriorityRow extends HTMLElement {
     this._hass = hass;
     // A new hass object arrives on every state change.
     _wrapCallService(hass);
-    const prevMax = LEVELS.max;
     const prevMerge = MERGE.on;
     _levels(hass);
-    if (LEVELS.max !== prevMax && this._priority === prevMax) this._priority = LEVELS.max;
+    this._syncStart();
     // An armed row following the option has to re-arm when the option changes.
     if (MERGE.on !== prevMerge && this._merge === null && this._armedSel) {
       this._select(this._priority, this._ttl);
@@ -1285,7 +1293,7 @@ class PriorityRow extends HTMLElement {
     this._stateObj = stateObj;
     if (changed) {
       // A level armed for one entity must not follow the row to another.
-      this._priority = LEVELS.max;
+      this._priority = this._start;
       this._ttl = 0;
       this._merge = null;
       this._select(this._priority, this._ttl);
@@ -1326,12 +1334,28 @@ class PriorityRow extends HTMLElement {
   _select(priority, ttl) {
     this._disarm();
     const id = this._entityId();
-    if (!id || priority >= LEVELS.max) return;
-    const sel = { priority, ttl };
-    if (_canMerge(id)) sel.merge = this._mergeOn();
+    if (!id) return;
+    const holds = priority < LEVELS.max;
+    // Naming their own level would turn off release-when-undone, so a bare one is left unsent.
+    if (priority === this._start && !(holds && (ttl > 0 || this._merge !== null))) return;
+    const sel = { priority, ttl: holds ? ttl : 0 };
+    if (holds && _canMerge(id)) sel.merge = this._mergeOn();
     this._armed = [id, ...this._members(id)];
     this._armedSel = sel;
     this._armed.forEach((i) => SELECTIONS.set(i, sel));
+  }
+
+  // A level somebody picked stays put; an untouched picker follows their own level.
+  _syncStart() {
+    const start = _ownLevel();
+    if (start === this._start) return;
+    const untouched = this._priority === this._start && !this._armedSel;
+    this._start = start;
+    if (untouched) this._priority = start;
+    this._select(this._priority, this._ttl);
+    if (!this._built) return;
+    this._paintPickerLabel("p", this._prioItems);
+    this._paintStatus();
   }
 
   // Only entries this row set; another row may have armed a member for itself since.
@@ -1348,7 +1372,7 @@ class PriorityRow extends HTMLElement {
     if (!id) return;
     this._hass.callService("priority", "relinquish_all", { entity_id: id });
     // Disarm too, or the next tap writes a fresh override straight back.
-    this._priority = LEVELS.max;
+    this._priority = this._start;
     this._ttl = 0;
     this._merge = null;
     this._select(this._priority, this._ttl);
@@ -1376,6 +1400,10 @@ class PriorityRow extends HTMLElement {
       // Websocket calls it `response`, REST `service_response`.
       const payload =
         (res && (res.response || res.service_response)) || res || {};
+      if (Number.isInteger(payload.default_priority)) {
+        OWN_LEVEL = payload.default_priority;
+        this._syncStart();
+      }
       const arrays = payload.arrays;
       this._array = (arrays && arrays[id]) || null;
       this._paintSlots();
@@ -1524,16 +1552,16 @@ class PriorityRow extends HTMLElement {
   _paintStatus() {
     if (!this._built) return;
     const $ = (s) => this.shadowRoot.getElementById(s);
-    const armed = this._priority < LEVELS.max;
+    const holds = this._priority < LEVELS.max;
 
     const t = $("t");
-    if (t) t.disabled = !armed;
+    if (t) t.disabled = !holds;
     const m = $("m");
     if (m) {
       const on = this._mergeOn();
       // The sensor that says which services merge can arrive after the row is built.
       m.hidden = !_canMerge(this._entityId());
-      m.disabled = !armed;
+      m.disabled = !holds;
       if (m.setAttribute) m.setAttribute("aria-pressed", on ? "true" : "false");
       if (m.classList) m.classList.toggle("on", on);
     }
@@ -1541,11 +1569,9 @@ class PriorityRow extends HTMLElement {
     const hint = $("hint");
     if (hint && !this._compact()) {
       const merging = _canMerge(this._entityId()) && this._mergeOn();
-      hint.textContent = armed
-        ? `Controls above will command at ${LEVELS.names[this._priority]}${
-            merging ? ", filling unset settings from the levels below" : ""
-          }${this._ttl > 0 ? "" : ", until released"}.`
-        : "Normal behaviour. The last command wins.";
+      hint.textContent = this._commandHint(
+        merging ? ", filling unset settings from the levels below" : ""
+      );
     }
 
     const relWrap = $("rel-wrap");
@@ -1569,6 +1595,17 @@ class PriorityRow extends HTMLElement {
     this._paintSlots();
   }
 
+  _commandHint(detail = "") {
+    const name = LEVELS.names[this._priority];
+    if (this._priority < LEVELS.max) {
+      const until = this._ttl > 0 ? "" : ", until released";
+      return `Controls above will command at ${name}${detail}${until}.`;
+    }
+    return this._start < LEVELS.max
+      ? `Controls above will command at ${name}.`
+      : "Normal behaviour. The last command wins.";
+  }
+
   _compact() {
     return !!(this.hasAttribute && this.hasAttribute("compact"));
   }
@@ -1585,20 +1622,17 @@ class PriorityRow extends HTMLElement {
     if (!hint || !rel) return;
     const winner = this._array && this._array.effective_priority;
     const held = winner !== null && winner !== undefined && winner < LEVELS.max;
+    const picked = this._priority !== this._start || !!this._armedSel;
     let text;
-    if (this._priority < LEVELS.max) {
-      text = `Controls above will command at ${LEVELS.names[this._priority]}${
-        this._ttl > 0 ? "" : ", until released"
-      }.`;
-    } else if (held) {
+    if (held && !picked) {
       const slot = (this._array.slots || {})[String(winner)];
       const left = slot ? _remainingText(slot.expires_at) : "";
       text = `${LEVELS.names[winner]} · ${left || "held"}`;
     } else {
-      text = "Normal behaviour. The last command wins.";
+      text = this._commandHint();
     }
     hint.textContent = text;
-    const showRel = held && !(this._priority < LEVELS.max);
+    const showRel = held && !picked;
     rel.hidden = !showRel;
     rel.dataset.p = showRel ? String(winner) : "";
     rel.title = showRel ? `Release ${LEVELS.names[winner]}` : "";

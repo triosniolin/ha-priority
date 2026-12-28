@@ -145,6 +145,7 @@ ARBITRATED_SERVICES: Final[dict[str, frozenset[str]]] = {
     "humidifier": frozenset(
         {"turn_on", "turn_off", "toggle", "set_humidity", "set_mode"}
     ),
+    "siren": frozenset({"turn_on", "turn_off", "toggle"}),
     "lock": frozenset({"lock", "unlock", "open"}),
     "valve": frozenset(
         {"open_valve", "close_valve", "stop_valve", "toggle", "set_valve_position"}

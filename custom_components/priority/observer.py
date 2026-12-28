@@ -98,7 +98,11 @@ def async_start_observer(hass: HomeAssistant, manager: PriorityManager):
                     _record(entity_id, domain, new_state.state)
                     array = manager.async_peek_array(entity_id)
                 held = array.effective_priority() if array is not None else None
-                if held is not None and held < PRI_DEFAULT:
+                if (
+                    held is not None
+                    and held < PRI_DEFAULT
+                    and manager.async_may_resend(entity_id)
+                ):
                     hass.async_create_task(
                         manager.async_drive_effective(entity_id),
                         f"priority redrive {entity_id}",

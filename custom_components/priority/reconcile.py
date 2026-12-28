@@ -1,30 +1,8 @@
-"""One-shot re-drive of emergency holds after a restart.
+"""One-shot re-drive of emergency holds (levels 1 and 2) after a restart.
 
-While Home Assistant is running, this integration never re-asserts the array
-against reality: an out-of-band change is recorded at Default and left alone
-(see observer.py). That rule exists so the house does not argue with somebody
-standing at a wall switch, and so a marginal Zigbee link cannot become a
-command loop.
-
-A restart is the one case that rule does not cover honestly. A change during
-downtime was never observed by anything - there is no Default slot recording it and
-nobody decided it. A power blip that returned a relay to its default is not a
-person expressing intent, and the array comes back believing it is in control
-of a device it may no longer match.
-
-So exactly once per start, and only for entities held at an *emergency* level,
-the winning command is re-issued. Levels 3 and 4 are deliberately excluded: an
-override that says "do not let ordinary automations interfere" is not the same
-claim as "this must be true", and quietly re-commanding a device on every boot
-is too surprising a thing to do on somebody's behalf at that level. Levels 1
-and 2 are the ones where being wrong is expensive enough to justify it.
-
-The command is re-issued unconditionally rather than only when the device
-appears to have drifted. Deciding "it already agrees" would need a per-domain
-map of service to expected state, which is a third hand-maintained mirror
-(const.py already has two) and which fails in the dangerous direction: a wrong
-match verdict silently skips an emergency hold. Re-driving a device that was
-already correct costs one idempotent command, for a handful of entities, once.
+Nothing observed a change made during downtime, so an emergency hold is re-issued once per start.
+Levels 3 and up are not: commanding devices on every boot would be too surprising there. It is
+unconditional because a wrong "it already agrees" would silently skip an emergency hold.
 """
 
 from __future__ import annotations
@@ -51,12 +29,7 @@ _IGNORED_STATES = frozenset({STATE_UNAVAILABLE, STATE_UNKNOWN})
 def async_schedule_startup_reconcile(
     hass: HomeAssistant, manager: PriorityManager
 ) -> CALLBACK_TYPE:
-    """Arrange a single reconciliation pass after this start. Returns a cancel.
-
-    Does nothing at all when Home Assistant is already running, which is the
-    case when the integration is added or reloaded by hand. Reconciliation is
-    about downtime, and there has not been any.
-    """
+    """Arrange one pass after this start; none on a reload, which has no downtime. Returns a cancel."""
     if hass.is_running:
         _LOGGER.debug("Priority: not a restart, skipping startup reconciliation")
         return lambda: None
@@ -71,10 +44,7 @@ def async_schedule_startup_reconcile(
 
     @callback
     def _on_started(_event: Event) -> None:
-        # Started means every platform has finished setting up, but a device
-        # can still be mid-handshake. Waiting lets those entities report before
-        # we look at them; anything still unavailable is skipped here and picked
-        # up by the observer's return-from-unavailable path instead.
+        # Platforms are set up by now, but a device can still be mid-handshake.
         nonlocal cancel_delay, fired
         fired = True
         cancel_delay = async_call_later(hass, RECONCILE_DELAY_SECONDS, _reconcile)
@@ -85,8 +55,7 @@ def async_schedule_startup_reconcile(
 
     @callback
     def _cancel() -> None:
-        # async_listen_once removes itself once it has fired, and calling the
-        # returned canceller afterwards logs an "unknown job listener" error.
+        # Cancelling a listen_once that has already fired logs an "unknown job listener" error.
         if not fired:
             cancel_listen()
         if cancel_delay is not None:
@@ -110,14 +79,16 @@ async def async_reconcile_emergency_holds(
 
         state = hass.states.get(entity_id)
         if state is None or state.state in _IGNORED_STATES:
-            # Not reachable yet. Re-driving now would just fail; the observer
-            # re-drives on return-from-unavailable for anything held above Default.
+            # The observer re-drives it when it returns from unavailable.
             _LOGGER.debug(
                 "Priority: %s held at %s but not available, leaving it to the "
                 "observer",
                 entity_id,
                 held,
             )
+            continue
+
+        if not manager.async_may_resend(entity_id):
             continue
 
         await manager.async_drive_effective(entity_id)

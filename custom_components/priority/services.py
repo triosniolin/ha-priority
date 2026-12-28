@@ -177,7 +177,10 @@ def async_register_services(hass: HomeAssistant, manager: PriorityManager) -> No
                     "slots": {str(p): None for p in range(MIN_PRIORITY, MAX_PRIORITY + 1)},
                 }
             )
-        return {"arrays": result}
+        return {
+            "arrays": result,
+            "default_priority": manager.async_default_priority(call.context),
+        }
 
     hass.services.async_register(
         DOMAIN, SERVICE_RELINQUISH, _relinquish, schema=RELINQUISH_SCHEMA
