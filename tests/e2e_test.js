@@ -33,7 +33,7 @@ const ok = (cond, msg) => {
   } else console.log("  ok:", msg);
 };
 
-// Enough of hass for the row to build, fetch its array, and issue commands.
+// Every test shares one page, so each stub must state the level or it inherits the last one.
 const HASS_STUB = `{
   states: {
     "switch.pump": { entity_id: "switch.pump", state: "off",
@@ -45,7 +45,7 @@ const HASS_STUB = `{
   callService: (d, s, data) => { window.__calls.push({ d, s, data }); },
   connection: {
     sendMessagePromise: async () => ({
-      response: { arrays: { "switch.pump": {
+      response: { default_priority: 8, arrays: { "switch.pump": {
         effective_priority: 3,
         slots: { "3": { service: "turn_on", data: {}, expires_at: null } },
       } } },
@@ -62,7 +62,7 @@ async function makeRow(page, { wrapperStyle = "", ownLevel = 8 } = {}) {
     window.__calls = [];
     const row = document.createElement("priority-row");
     document.getElementById("host").appendChild(row);
-    row.hass = ${HASS_STUB.replace("response: {", `response: { default_priority: ${ownLevel},`)};
+    row.hass = ${HASS_STUB.replace("default_priority: 8", `default_priority: ${ownLevel}`)};
     row.stateObj = { entity_id: "switch.pump" };
     window.__row = row;
     await new Promise((r) => setTimeout(r, 50));
